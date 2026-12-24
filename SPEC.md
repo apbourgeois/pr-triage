@@ -16,7 +16,8 @@ Build and deploy a serverless asynchronous GitHub PR defect-triage pipeline in A
 All infrastructure must be reproducible via `cdk deploy` and cleanly removable via `cdk destroy` with zero manual AWS Console edits.
 
 1. **DataStack**
-   - **DynamoDB (`pr_triage_runs`):** Single-table design, `PAY_PER_REQUEST` billing, `GSI1` for chronological run queries.
+   - **DynamoDB (`pr_triage_runs`):** `PAY_PER_REQUEST` billing storing PR triage runs and conditional idempotency locks; `GSI1` for chronological run queries and `GSI2` for direct `run_id` lookups.
+   - **DynamoDB (`pr_triage_evals`):** `PAY_PER_REQUEST` billing storing eval benchmark runs; `GSI1` for chronological eval queries.
    - **S3 (`pr-triage-artifacts`):** Private bucket storing raw PR diffs, prompt/response traces, and eval benchmark reports; 30-day lifecycle expiration on raw traces.
 2. **ComputeStack**
    - **API Gateway HTTP API:**
@@ -24,8 +25,8 @@ All infrastructure must be reproducible via `cdk deploy` and cleanly removable v
      - `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/evals` -> `read_api_lambda` (read-only for ops console)
    - **SQS Queue + DLQ:** Main queue visibility timeout at least 6x worker Lambda timeout (e.g., 360s visibility for 60s worker timeout). Redrive policy routes messages to DLQ after `maxReceiveCount: 3`.
    - **Python 3.12 Lambdas** (Amazon Linux 2023 runtime, Docker-bundled via `uv` export / shared Lambda layer, no VPC):
-     - `ingest_lambda`: Verifies `X-Hub-Signature-256` HMAC using secret from AWS Secrets Manager/SSM, validates PR event payload, enqueues job to SQS, returns `202 Accepted`.
-     - `analysis_worker`: Consumes SQS batch (`batchSize: 1`, `reportBatchItemFailures: true`), acquires DynamoDB conditional idempotency lock, fetches/parses unified diff, invokes LLM API, validates Pydantic output + hunk line bounds (max 1 bounded schema-repair retry), writes S3 trace + DynamoDB summary + CloudWatch EMF metrics.
+     - `ingest_lambda`: Verifies `X-Hub-Signature-256` HMAC using secret from AWS SSM Parameter Store (`SecureString`), validates PR event payload, enqueues job to SQS, returns `202 Accepted`.
+     - `analysis_worker`: Consumes SQS batch (`batchSize: 1`, `reportBatchItemFailures: true`), acquires DynamoDB conditional idempotency lock, fetches/parses unified diff (using GitHub token from SSM Parameter Store), invokes LLM API (using API key from SSM Parameter Store), validates Pydantic output + hunk line bounds (max 1 bounded schema-repair retry), writes S3 trace + DynamoDB summary + CloudWatch EMF metrics.
      - `read_api_lambda`: Serves paginated run history, S3 trace links/payloads, DLQ depth, and eval summaries.
 3. **WebStack**
    - Private S3 bucket + CloudFront distribution with Origin Access Control (OAC) hosting the static React/TS build.
@@ -34,13 +35,27 @@ All infrastructure must be reproducible via `cdk deploy` and cleanly removable v
 
 ## 4. DynamoDB & S3 Schema
 
-### DynamoDB Single Table (`pr_triage_runs`)
+### DynamoDB Table 1: `pr_triage_runs`
+| Entity | `PK` | `SK` | `GSI1PK` | `GSI1SK` | `GSI2PK` | `GSI2SK` | Key Attributes |
+|---|---|---|---|---|---|---|---|
+| **PR Run / Idempotency Lock** | `REPO#{owner}/{repo}#PR#{pr_number}` | `SHA#{commit_sha}#PROMPT#{prompt_version}` | `RUNS` | `{created_at_iso}#{run_id}` | `RUN#{run_id}` | `SHA#{commit_sha}#PROMPT#{prompt_version}` | `run_id`, `status` (`PROCESSING \| COMPLETED \| FAILED`), `attempt_count`, `lease_expires_at` (Unix epoch seconds, e.g. `now + 90s`), `verdict`, `finding_count`, `model_id`, `latency_ms`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `schema_retries`, `s3_trace_prefix` |
+
+- **Idempotency & retry-safe lease rule:** `analysis_worker` acquires the run lock conditionally with `ConditionExpression: attribute_not_exists(PK) OR #status = :failed OR lease_expires_at < :now`, setting `status = PROCESSING`, updating `lease_expires_at` (e.g., `now + 90s`), and incrementing `attempt_count`. A `ConditionalCheckFailedException` exits cleanly as a no-op because the run is either already `COMPLETED` or holds an active, unexpired `PROCESSING` lease, while prior `FAILED` attempts or crashed/expired leases remain retryable via SQS.
+- **`GSI1` (`ProjectionType.ALL`):** Supports chronological pagination for `GET /api/runs` on `GSI1PK = RUNS`.
+- **`GSI2` (`ProjectionType.ALL`):** Enables `GET /api/runs/{run_id}` to query directly on `GSI2PK = RUN#{run_id}` without table scans.
+
+### DynamoDB Table 2: `pr_triage_evals`
 | Entity | `PK` | `SK` | `GSI1PK` | `GSI1SK` | Key Attributes |
 |---|---|---|---|---|---|
-| **PR Run / Idempotency Lock** | `REPO#{owner}/{repo}#PR#{pr_number}` | `SHA#{commit_sha}#PROMPT#{prompt_version}` | `RUNS` | `{created_at_iso}#{run_id}` | `run_id`, `status` (`PROCESSING \| COMPLETED \| FAILED`), `verdict`, `finding_count`, `model_id`, `latency_ms`, `input_tokens`, `output_tokens`, `estimated_cost_usd`, `schema_retries`, `s3_trace_prefix` |
-| **Eval Benchmark Run** | `EVAL#{eval_run_id}` | `MODEL#{model_id}#PROMPT#{prompt_version}` | `EVALS` | `{created_at_iso}#{eval_run_id}` | `precision`, `recall`, `false_positive_rate`, `schema_pass_rate`, `phantom_line_rate`, `p95_latency_ms`, `cost_per_1k_prs_usd`, `s3_report_key` |
+| **Eval Benchmark Run** | `EVAL#{eval_run_id}` | `MODEL#{model_id}#PROMPT#{prompt_version}` | `EVALS` | `{created_at_iso}#{eval_run_id}#{model_id}#{prompt_version}` | `precision`, `recall`, `false_positive_rate`, `schema_pass_rate`, `phantom_line_rate`, `p95_latency_ms`, `cost_per_1k_prs_usd`, `s3_report_key` |
 
-- **Idempotency rule:** `analysis_worker` writes the run record using `ConditionExpression: attribute_not_exists(PK) AND attribute_not_exists(SK)`. Duplicate webhook deliveries exit cleanly as no-ops.
+- **`GSI1` (`ProjectionType.ALL`):** Supports chronological listing for `GET /api/evals` on `GSI1PK = EVALS`.
+- **IAM isolation:** `analysis_worker` only receives read/write access to `pr_triage_runs`; `read_api_lambda` receives read-only access to both `pr_triage_runs` and `pr_triage_evals`.
+
+### SSM Parameter Store (`SecureString`, default `aws/ssm` KMS key)
+- `/pr-triage/github-webhook-secret` — read by `ingest_lambda` for HMAC verification
+- `/pr-triage/llm-api-key` — read by `analysis_worker` for LLM inference
+- `/pr-triage/github-token` — read by `analysis_worker` for authenticated GitHub diff fetches (private repos and higher rate limits)
 
 ### S3 Key Layout
 - `traces/{owner}/{repo}/{pr_number}/{commit_sha}/{prompt_version}/diff.patch`
@@ -94,7 +109,7 @@ All models use `ConfigDict(extra="forbid")`.
 - **No Auth / SaaS Bloat:** No user login, no GitHub App OAuth/marketplace flow, no billing, no multi-tenant isolation. Single repo webhook secret + read-only demo dashboard.
 - **No UI Rabbit Hole:** Cap React/TS console work at 3 days using a minimal table/chart library; no custom CSS polish.
 
-## 8. 3-Week Delivery Schedule
-- **Week 1 (Dec 14–20, 2026):** Monorepo scaffold, CDK stacks + assertions, Python ingest/worker Lambdas, HMAC check, DynamoDB idempotency, S3 trace writes, live end-to-end test on a real GitHub PR.
-- **Week 2 (Dec 21–27, 2026):** 50-fixture golden dataset, versioned prompts (`v1`, `v2`), Promptfoo + Python scorers, cached GitHub Actions regression gate, model/prompt matrix benchmark.
-- **Week 3 (Dec 28, 2026–Jan 3, 2027):** Read-only React/TS Ops Console via CloudFront, 100-event synthetic load/replay test verifying SQS buffering/idempotency/DLQ, final `README.md` with ADRs and measured benchmark tables.
+## 8. Implementation Milestones
+- **Phase 1 — Serverless Core:** Monorepo scaffold, CDK stacks + assertions, Python ingest/worker Lambdas, HMAC check, DynamoDB idempotency, S3 trace writes, live end-to-end test on a real GitHub PR.
+- **Phase 2 — Evaluation Harness:** 50-fixture golden dataset, versioned prompts (`v1`, `v2`), Promptfoo + Python scorers, cached GitHub Actions regression gate, model/prompt matrix benchmark.
+- **Phase 3 — Console & Verification:** Read-only React/TS Ops Console via CloudFront, 100-event synthetic load/replay test verifying SQS buffering/idempotency/DLQ, final `README.md` with ADRs and measured benchmark tables.

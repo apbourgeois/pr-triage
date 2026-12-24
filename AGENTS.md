@@ -42,3 +42,7 @@ Never use `pip`, manual virtualenvs, `npm`, or `yarn`.
 ## 6. Verification Before Reporting Done
 - Before finishing any implementation task, run the relevant checks (`make check`, `make test`, and `make synth` if `infra/` changed).
 - Report exact pass/fail command output. Do not claim tests pass without running them.
+
+## 7. Freshness & Live Verification
+- Never hand-type or guess package versions from memory. Check live versions (`pnpm view <pkg> version`) or propose `pnpm add` / `uv add` commands (subject to user approval) instead.
+- Before writing configuration or integration code for fast-moving tools (`Promptfoo`, `Vitest`, `pnpm 12`, GitHub Actions, or LLM SDKs/model IDs), use `search_web` and `read_url_content` to verify current official docs.

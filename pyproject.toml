@@ -1,0 +1,35 @@
+[project]
+name = "pr-triage"
+version = "0.1.0"
+description = "Serverless GitHub PR defect-triage pipeline and CI-gated LLM eval harness"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2.14,<3",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5",
+    "pytest>=9.2",
+    "ruff>=0.17",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["worker/tests"]

@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+
+# AWS CDK
+cdk.out/
+infra/cdk.out/
+cdk.context.json
+infra/cdk.context.json
+
+# Promptfoo & local secrets
+.promptfoo/
+.env
+.env.*
+!.env.example
