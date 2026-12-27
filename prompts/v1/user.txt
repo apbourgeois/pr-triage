@@ -1,0 +1,16 @@
+Analyze the following GitHub pull request diff for concrete defects.
+
+Repository: {{OWNER}}/{{REPO}}
+Pull Request: #{{PR_NUMBER}}
+Base SHA: {{BASE_SHA}}
+Head SHA: {{COMMIT_SHA}}
+{{TRUNCATION_NOTICE}}
+Valid files and added/modified line ranges (citations MUST fall within these exact ranges):
+{{VALID_HUNKS}}
+
+Unified Diff:
+```diff
+{{DIFF}}
+```
+
+Return strict JSON with keys `verdict` and `findings`.

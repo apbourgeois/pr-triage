@@ -117,6 +117,8 @@ export class ComputeStack extends Stack {
         LLM_API_KEY_PARAM: SSM_PARAM_NAMES.llmApiKey,
         GITHUB_TOKEN_PARAM: SSM_PARAM_NAMES.githubToken,
         PROMPT_VERSION: "v1",
+        MODEL_ID: "gemini-helium",
+        THINKING_LEVEL: "low",
       },
     });
 

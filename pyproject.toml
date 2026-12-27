@@ -4,12 +4,20 @@ version = "0.1.0"
 description = "Serverless GitHub PR defect-triage pipeline and CI-gated LLM eval harness"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "httpx>=0.29.0",
     "pydantic>=2.14,<3",
 ]
 
 [dependency-groups]
 dev = [
+    "boto3>=1.45.8",
+    "boto3-stubs>=1.45.8",
+    "moto[dynamodb,s3,sqs,ssm]>=5.2.7",
     "mypy>=2.5",
+    "mypy-boto3-dynamodb>=1.45.0",
+    "mypy-boto3-s3>=1.45.0",
+    "mypy-boto3-sqs>=1.45.0",
+    "mypy-boto3-ssm>=1.45.0",
     "pytest>=9.2",
     "ruff>=0.17",
 ]
