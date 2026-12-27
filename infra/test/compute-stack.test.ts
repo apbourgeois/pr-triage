@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
@@ -106,6 +107,8 @@ describe("ComputeStack", () => {
           LLM_API_KEY_PARAM: SSM_PARAM_NAMES.llmApiKey,
           GITHUB_TOKEN_PARAM: SSM_PARAM_NAMES.githubToken,
           PROMPT_VERSION: "v1",
+          MODEL_ID: "gemini-helium",
+          THINKING_LEVEL: "low",
         }),
       },
     });
@@ -250,5 +253,29 @@ describe("ComputeStack", () => {
     expect(readApiActions).not.toContain("s3:PutObject");
     expect(readApiActions).not.toContain("s3:DeleteObject*");
     expect(readApiActions.some((a) => a.startsWith("ssm:"))).toBe(false);
+  });
+
+  it("bundles prompts/v1 templates alongside worker/ in the staged Lambda asset", () => {
+    const synthApp = new App();
+    const synthData = new DataStack(synthApp, "BundleDataStack");
+    new ComputeStack(synthApp, "BundleComputeStack", {
+      runsTable: synthData.runsTable,
+      evalsTable: synthData.evalsTable,
+      artifactsBucket: synthData.artifactsBucket,
+      repoRoot: path.resolve(__dirname, "../.."),
+    });
+    const assembly = synthApp.synth();
+    const assetDirs = fs
+      .readdirSync(assembly.directory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("asset."))
+      .map((entry) => path.join(assembly.directory, entry.name));
+
+    const workerAssetDir = assetDirs.find((dir) =>
+      fs.existsSync(path.join(dir, "worker", "analysis_worker.py")),
+    );
+    expect(workerAssetDir).toBeDefined();
+    expect(fs.existsSync(path.join(workerAssetDir!, "prompts", "v1", "system.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(workerAssetDir!, "prompts", "v1", "user.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(workerAssetDir!, "worker", "tests"))).toBe(false);
   });
 });

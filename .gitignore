@@ -24,3 +24,6 @@ infra/cdk.context.json
 .env
 .env.*
 !.env.example
+
+# IDE
+.vscode/
